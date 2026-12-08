@@ -7,6 +7,7 @@ resource "tailscale_acl" "this" {
       "tag:k8s-operator" = ["autogroup:admin"]
       "tag:k8s"          = ["tag:k8s-operator"] # the operator tags the proxies it creates
       "tag:server"       = ["autogroup:admin"]  # pve1, Home Assistant
+      "tag:vps"          = ["autogroup:admin"]  # Oracle Cloud VM: off-site, so trusted less than home servers
     }
 
     autoApprovers = {
@@ -43,7 +44,7 @@ resource "tailscale_acl" "this" {
         # autogroup:self above no longer covers them.
         action = "check"
         src    = ["autogroup:member"]
-        dst    = ["tag:server"]
+        dst    = ["tag:server", "tag:vps"]
         users  = ["autogroup:nonroot", "root"]
       },
     ]
@@ -58,6 +59,10 @@ resource "tailscale_acl" "this" {
       {
         src  = "tag:server"
         deny = ["tag:k8s-operator:443", "tag:k8s:443", "tag:server:22"]
+      },
+      {
+        src  = "tag:vps"
+        deny = ["tag:k8s-operator:443", "tag:k8s:443", "tag:server:22", "tag:server:8006"]
       },
     ]
   })

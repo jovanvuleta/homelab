@@ -14,3 +14,6 @@ proxmox/terraform.tfstate*
 tailscale/.terraform/
 tailscale/tfplan
 tailscale/terraform.tfstate*
+oci/.terraform/
+oci/tfplan
+oci/terraform.tfstate*

@@ -92,8 +92,8 @@ mkdir -p /mnt/data/immich /mnt/data/shared /mnt/data/vaultwarden-backups /mnt/da
 
 apt install -y nfs-kernel-server
 cat >> /etc/exports <<'EOF'
-/mnt/data 192.168.1.7(rw,sync,no_subtree_check,no_root_squash,mp,fsid=101) 192.168.1.34(rw,sync,no_subtree_check,no_root_squash,mp,fsid=101)
-/mnt/data/ha-backups 192.168.1.40(rw,sync,no_subtree_check,root_squash,mp=/mnt/data) 192.168.1.7(ro,sync,no_subtree_check,mp=/mnt/data) 192.168.1.34(ro,sync,no_subtree_check,mp=/mnt/data)
+/mnt/data 192.168.1.17(rw,sync,no_subtree_check,no_root_squash,mp,fsid=101) 192.168.1.16(rw,sync,no_subtree_check,no_root_squash,mp,fsid=101)
+/mnt/data/ha-backups 192.168.1.40(rw,sync,no_subtree_check,root_squash,mp=/mnt/data) 192.168.1.17(ro,sync,no_subtree_check,mp=/mnt/data) 192.168.1.16(ro,sync,no_subtree_check,mp=/mnt/data)
 EOF
 
 # Start NFS only after the drive is mounted (it's slow to appear after a power cut)
@@ -102,7 +102,7 @@ printf '[Unit]\nRequiresMountsFor=/mnt/data\n' > /etc/systemd/system/nfs-server.
 systemctl daemon-reload && systemctl restart nfs-server && exportfs -v
 ```
 
-Ownership inside the drive: `shared/` 1000:1000 (Copyparty), `vaultwarden-backups/` 1000:65534 mode 750, `ha-backups/` 65534:65534. The router has DHCP reservations for `pve1` (.50), the Talos nodes (.34, .7) and Home Assistant (.40); the exports depend on them.
+Ownership inside the drive: `shared/` 1000:1000 (Copyparty), `vaultwarden-backups/` 1000:65534 mode 750, `ha-backups/` 65534:65534. The router has DHCP reservations for `pve1` (.50), the Talos nodes (.16, .17) and Home Assistant (.40); the exports depend on them.
 
 `mp` exports only while the drive is mounted, so an unplugged drive never lets uploads fill the host disk.
 
@@ -133,16 +133,16 @@ Machine configs are generated from the encrypted secrets bundle and never commit
 
 ```bash
 sops -d talos/talsecret.sops.yaml > /tmp/talsecret.yaml
-talosctl gen config talos-proxmox-cluster https://192.168.1.34:6443 \
+talosctl gen config talos-proxmox-cluster https://192.168.1.16:6443 \
   --with-secrets /tmp/talsecret.yaml --output talos/generated \
   --install-image factory.talos.dev/metal-installer/ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515:v1.14.0
 rm /tmp/talsecret.yaml
 
 export TALOSCONFIG=talos/generated/talosconfig
-talosctl apply-config --insecure -n 192.168.1.34 -f talos/generated/controlplane.yaml
-talosctl apply-config --insecure -n 192.168.1.7 -f talos/generated/worker.yaml
-talosctl bootstrap -n 192.168.1.34 -e 192.168.1.34
-talosctl kubeconfig -n 192.168.1.34 -e 192.168.1.34
+talosctl apply-config --insecure -n 192.168.1.16 -f talos/generated/controlplane.yaml
+talosctl apply-config --insecure -n 192.168.1.17 -f talos/generated/worker.yaml
+talosctl bootstrap -n 192.168.1.16 -e 192.168.1.16
+talosctl kubeconfig -n 192.168.1.16 -e 192.168.1.16
 ```
 
 ### 4. Flux

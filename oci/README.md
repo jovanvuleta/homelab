@@ -1,12 +1,15 @@
 # Oracle Cloud VM (Always Free)
 
-One off-site ARM VM in Frankfurt (2 OCPU, 12 GB RAM, 100 GB disk), joined to
-the tailnet as `oci-vps` with `tag:vps`. It has no open SSH port: you reach it
-with Tailscale SSH. Use it for things that must keep working when home is
-down, such as uptime checks of the homelab from outside.
+One off-site AMD micro VM in Frankfurt (1 GB RAM, 50 GB disk), joined to the
+tailnet as `oci-vps` with `tag:vps`. It has no open SSH port: you reach it with
+Tailscale SSH. Use it for things that must keep working when home is down; it
+runs ntfy (push notifications) for now.
 
 Everything here stays inside Oracle's Always Free allowance. Don't add paid
-shapes or extra disks beyond 200 GB in total.
+shapes or extra disks beyond 200 GB in total. Free ARM (A1) capacity was sold
+out in all three Frankfurt domains; the micro shape is only offered in AD-3
+(`availability_domain_index = 2`). Oracle may reclaim an idle free VM, so keep
+a workload on it (memory above 20% of 1 GB).
 
 ## One-time setup
 
@@ -42,11 +45,24 @@ shapes or extra disks beyond 200 GB in total.
    tofu apply tfplan
    ```
 
-   If Oracle reports *Out of host capacity*, free ARM VMs are sold out in
-   that availability domain right now: try again later.
+   *Out of host capacity* or *LimitExceeded* means that shape is not available
+   in that availability domain right now: try another with
+   `-var availability_domain_index=N`.
 
-5. After a few minutes `oci-vps` appears in the Tailscale admin console:
-   `ssh root@oci-vps` (Tailscale asks you to re-authenticate in the browser).
+5. After a few minutes `oci-vps` appears in the Tailscale admin console.
+   Tailscale keeps its DNS off on the VM (`--accept-dns=false`): the tailnet's
+   DNS is AdGuard at home, which `tag:vps` cannot reach, so otherwise every
+   lookup on the VM would time out.
+
+6. **Configure it** (swap, Docker, ntfy) with Ansible from your Mac:
+
+   ```sh
+   cd oci/ansible
+   ansible-playbook site.yml
+   ```
+
+   It is idempotent: run it again after any change. It needs the Tailscale SSH
+   `accept` rule for `tag:vps` in `../tailscale/policy.tf`.
 
 The auth key is single-use: once the VM has joined, it is worthless, and the
 VM is not rebuilt when it expires.

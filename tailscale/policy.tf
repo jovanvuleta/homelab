@@ -44,8 +44,16 @@ resource "tailscale_acl" "this" {
         # autogroup:self above no longer covers them.
         action = "check"
         src    = ["autogroup:member"]
-        dst    = ["tag:server", "tag:vps"]
+        dst    = ["tag:server"]
         users  = ["autogroup:nonroot", "root"]
+      },
+      {
+        # The Oracle VM is configured by Ansible from your Mac, which can't
+        # answer a browser re-authentication prompt, so it uses "accept".
+        action = "accept"
+        src    = ["autogroup:member"]
+        dst    = ["tag:vps"]
+        users  = ["root"]
       },
     ]
 

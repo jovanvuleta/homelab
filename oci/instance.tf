@@ -1,4 +1,4 @@
-# One Always Free AMD micro VM (1 GB). The free ARM shape (A1, up to 2 OCPU / 12 GB)
+# Always Free AMD micro VMs (1 GB each; the free allowance is 2). The free ARM shape (A1, up to 2 OCPU / 12 GB)
 # was sold out in all Frankfurt domains; switch back to it when capacity returns.
 data "oci_identity_availability_domains" "this" {
   compartment_id = local.tenancy_ocid
@@ -19,10 +19,26 @@ variable "availability_domain_index" {
   default     = 2
 }
 
+locals {
+  # Each VM joins the tailnet with its own single-use auth key from secrets.sops.yaml.
+  vms = {
+    "oci-vps"   = { label = "vps", authkey = "tailscale_authkey" }
+    "oci-vps-2" = { label = "vps2", authkey = "tailscale_authkey_2" }
+  }
+}
+
+# Keeps the running VM when the resource became a for_each.
+moved {
+  from = oci_core_instance.vps
+  to   = oci_core_instance.vps["oci-vps"]
+}
+
 resource "oci_core_instance" "vps" {
+  for_each = local.vms
+
   compartment_id      = local.tenancy_ocid
   availability_domain = data.oci_identity_availability_domains.this.availability_domains[var.availability_domain_index].name
-  display_name        = "oci-vps"
+  display_name        = each.key
   shape               = "VM.Standard.E2.1.Micro" # fixed size: 1/8 OCPU, 1 GB RAM
 
   source_details {
@@ -34,7 +50,7 @@ resource "oci_core_instance" "vps" {
   create_vnic_details {
     subnet_id        = oci_core_subnet.this.id
     assign_public_ip = true # needed for outbound internet; nothing listens on it
-    hostname_label   = "vps"
+    hostname_label   = each.value.label
   }
 
   # First boot: install Tailscale and join the tailnet. There is no SSH key:
@@ -46,7 +62,7 @@ resource "oci_core_instance" "vps" {
       package_upgrade: false # a full upgrade can run a 1 GB micro out of memory
       runcmd:
         - curl -fsSL https://tailscale.com/install.sh | sh
-        - tailscale up --authkey=${data.sops_file.secrets.data["tailscale_authkey"]} --ssh --accept-dns=false --hostname=oci-vps --advertise-tags=tag:vps
+        - tailscale up --authkey=${data.sops_file.secrets.data[each.value.authkey]} --ssh --accept-dns=false --hostname=${each.key} --advertise-tags=tag:vps
     EOT
     )
   }
@@ -57,6 +73,6 @@ resource "oci_core_instance" "vps" {
   }
 }
 
-output "public_ip" {
-  value = oci_core_instance.vps.public_ip
+output "public_ips" {
+  value = { for name, vm in oci_core_instance.vps : name => vm.public_ip }
 }

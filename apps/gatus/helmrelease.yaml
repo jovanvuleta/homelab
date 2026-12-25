@@ -16,7 +16,7 @@ spec:
         name: twin
   values:
     image:
-      tag: v5.37.0 # chart 1.5.0 ships v5.34.0
+      tag: v5.38.0 # chart 1.5.0 ships v5.34.0
     envFrom:
       - secretRef:
           name: gatus-telegram # TELEGRAM_BOT_TOKEN

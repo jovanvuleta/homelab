@@ -18,7 +18,7 @@ spec:
         name: grafana
   values:
     image:
-      tag: v1.20.1 # chart 1.13.0 ships v1.20.0
+      tag: v1.23.0 # chart 1.13.0 ships v1.20.0
     controller:
       type: deployment
       replicas: 1

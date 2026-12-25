@@ -74,6 +74,17 @@ kubectl delete -f infrastructure/backups/restore-test/vaultwarden.yaml
 
 A real restore uses the same files: copy `db.sqlite3`, `rsa_key*` and any `attachments/` / `sends/` from the snapshot into Vaultwarden's volume while the app is scaled to zero, then start it again.
 
+**Restore drill for Immich:** loads the newest database dump into a throwaway Postgres and starts Immich on it. Photos are read from the live library (mounted read-only), so this proves the database restores, not the photos.
+
+```bash
+kubectl apply -f infrastructure/backups/restore-test/immich.yaml
+kubectl logs -n backups immich-restore-test -c fetch-dump -f    # which dump it took
+kubectl logs -n backups immich-restore-test -c restore-db -f    # ends with RESTORE OK
+kubectl port-forward -n backups pod/immich-restore-test 2283:2283
+# http://localhost:2283: log in, open some photos and an album
+kubectl delete -f infrastructure/backups/restore-test/immich.yaml
+```
+
 ## Rebuilding from scratch
 
 Everything inside the cluster comes back from Git. These are the few one-time steps outside it.

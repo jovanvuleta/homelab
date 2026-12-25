@@ -1,0 +1,208 @@
+# Restore drill: loads Immich's newest database dump from B2 into a throwaway
+# Postgres and starts Immich on it, to prove the dumps restore. Not listed in
+# ../kustomization.yaml, so Flux never applies it.
+#
+#   kubectl apply -f infrastructure/backups/restore-test/immich.yaml
+#   kubectl logs -n backups immich-restore-test -c fetch-dump -f    # which dump, how old
+#   kubectl logs -n backups immich-restore-test -c restore-db -f    # ends with RESTORE OK
+#   kubectl port-forward -n backups pod/immich-restore-test 2283:2283
+#   # http://localhost:2283: log in as usual, open some photos and an album
+#   kubectl delete -f infrastructure/backups/restore-test/immich.yaml
+#
+# Cannot touch live data: the live database is never contacted, B2 is only read
+# (--no-lock), and the photo library is mounted read-only. Photos come from that
+# live library, because the backup holds the database only. Immich runs its API
+# worker alone, so no background jobs run on the restored copy.
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: immich-restore-test
+  namespace: backups # the restic-b2 secret lives here
+spec:
+  restartPolicy: Never
+  enableServiceLinks: false
+  automountServiceAccountToken: false
+  securityContext:
+    seccompProfile:
+      type: RuntimeDefault
+  initContainers:
+    - name: fetch-dump
+      image: restic/restic:0.19.1 # keep in step with ../cronjob.yaml
+      command: ["/bin/sh", "-c"]
+      args:
+        - |
+          set -eu
+          restic snapshots --no-lock --host homelab --latest 1
+          # newest dump by modification time ("date time path")
+          newest=$(restic ls --no-lock --host homelab -l latest /backup/immich-db \
+            | grep '\.sql\.gz$' \
+            | sed -E 's/^.* ([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:]{8}) (.*)$/\1 \2/' | sort | tail -n 1)
+          [ -n "$newest" ] || { echo "RESTORE FAILED: no dump in the snapshot"; exit 1; }
+          echo "newest dump: $newest"
+          restic dump --no-lock --host homelab latest "${newest#* * }" > /work/dump.sql.gz
+          gzip -t /work/dump.sql.gz
+          ls -lh /work/dump.sql.gz
+      envFrom:
+        - secretRef:
+            name: restic-b2
+      env:
+        - name: RESTIC_CACHE_DIR
+          value: /tmp/cache
+        - name: HOME
+          value: /tmp
+      securityContext: &postgresUser
+        runAsNonRoot: true
+        runAsUser: 999 # postgres in the image below
+        runAsGroup: 999
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+      volumeMounts:
+        - name: work
+          mountPath: /work
+        - name: tmp
+          mountPath: /tmp
+
+    - name: restore-db
+      # Same Postgres major and VectorChord version as apps/immich/postgres-cluster.yaml
+      image: &postgresImage tensorchord/vchord-postgres:pg18-v1.1.1
+      command: ["/bin/bash", "-c"]
+      args:
+        - |
+          set -euo pipefail
+          export PATH=/usr/lib/postgresql/18/bin:$PATH PGHOST=/tmp PGUSER=postgres
+          initdb -D /work/pg -U postgres --auth=trust >/dev/null
+          pg_ctl -D /work/pg -w -l /tmp/pg.log start \
+            -o "-c listen_addresses= -c unix_socket_directories=/tmp -c shared_preload_libraries=vchord.so" >/dev/null
+          psql -qc 'CREATE ROLE app LOGIN' -c 'CREATE DATABASE app OWNER app'
+          echo "restoring (rebuilding the search indexes can take a few minutes)..."
+          # Same steps as Immich's own restore: empty schema, one transaction, stop at the first error
+          { echo 'DROP SCHEMA public CASCADE; CREATE SCHEMA public; GRANT ALL ON SCHEMA public TO app, public;'
+            gunzip -c /work/dump.sql.gz; } \
+            | psql -d app -q -v ON_ERROR_STOP=1 --single-transaction -o /dev/null \
+            || { echo "RESTORE FAILED: see the error above"; exit 1; }
+          psql -d app -c 'SELECT
+            (SELECT count(*) FROM asset WHERE "deletedAt" IS NULL) AS assets,
+            (SELECT count(*) FROM album WHERE "deletedAt" IS NULL) AS albums,
+            (SELECT count(*) FROM "user" WHERE "deletedAt" IS NULL) AS users,
+            (SELECT max("createdAt") FROM asset) AS newest_upload'
+          total=0 missing=0
+          while IFS= read -r f; do
+            total=$((total + 1))
+            [ -e "$f" ] && continue
+            missing=$((missing + 1))
+            [ "$missing" -gt 3 ] || echo "  missing: $f"
+          done < <(psql -d app -Atc 'SELECT "originalPath" FROM asset WHERE "deletedAt" IS NULL ORDER BY random() LIMIT 500')
+          echo "photo files: checked $total at random, $missing missing from the library"
+          [ "$total" -gt 0 ] || { echo "RESTORE FAILED: the database has no photos"; exit 1; }
+          [ "$missing" -lt "$total" ] || { echo "RESTORE FAILED: none of those files are in the library"; exit 1; }
+          pg_ctl -D /work/pg -w stop >/dev/null
+          echo "RESTORE OK"
+      securityContext: *postgresUser
+      resources: &postgresResources
+        requests:
+          memory: 256Mi
+        limits:
+          memory: 2Gi
+      volumeMounts:
+        - &work
+          name: work
+          mountPath: /work
+        - &tmp
+          name: tmp
+          mountPath: /tmp
+        - &shm
+          name: shm
+          mountPath: /dev/shm
+        - &library
+          name: library
+          mountPath: /data
+          readOnly: true
+
+  containers:
+    - name: postgres
+      image: *postgresImage
+      command:
+        - postgres
+        - -D
+        - /work/pg
+        - -c
+        - listen_addresses=127.0.0.1
+        - -c
+        - unix_socket_directories=/tmp
+        - -c
+        - shared_preload_libraries=vchord.so
+      env:
+        - name: PATH
+          value: /usr/lib/postgresql/18/bin:/usr/local/bin:/usr/bin:/bin
+      securityContext: *postgresUser
+      resources: *postgresResources
+      volumeMounts: [*work, *tmp, *shm]
+
+    - name: valkey
+      image: valkey/valkey:9.1-alpine
+      args: ["--bind", "127.0.0.1", "--save", ""]
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 1000
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        limits:
+          memory: 256Mi
+        requests:
+          memory: 64Mi
+
+    - name: immich
+      image: ghcr.io/immich-app/immich-server:v3.4.3 # keep in step with apps/immich
+      env:
+        - name: DB_HOSTNAME
+          value: 127.0.0.1
+        - name: DB_USERNAME
+          value: postgres
+        - name: DB_PASSWORD
+          value: unused # the throwaway Postgres trusts localhost
+        - name: DB_DATABASE_NAME
+          value: app
+        - name: REDIS_HOSTNAME
+          value: 127.0.0.1
+        - name: IMMICH_WORKERS_INCLUDE
+          value: api # no background jobs
+        - name: IMMICH_IGNORE_MOUNT_CHECK_ERRORS
+          value: "true" # it wants to write to the library, which is read-only here
+      ports:
+        - name: http
+          containerPort: 2283
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        requests:
+          memory: 512Mi
+        limits:
+          memory: 2Gi
+      volumeMounts: [*library, *tmp]
+
+  volumes:
+    - name: work
+      emptyDir:
+        sizeLimit: 15Gi # on the node's disk, gone with the pod
+    - name: tmp
+      emptyDir:
+        sizeLimit: 1Gi
+    - name: shm
+      emptyDir:
+        medium: Memory # Postgres needs more than the default 64 MB to rebuild indexes
+        sizeLimit: 512Mi
+    - name: library
+      nfs:
+        server: 192.168.1.50 # pve1
+        path: /mnt/data/immich
+        readOnly: true

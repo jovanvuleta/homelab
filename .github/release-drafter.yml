@@ -1,0 +1,35 @@
+# Drafts release notes from conventional commits, both direct commits to main
+# and PR titles. Nothing is published until you press Publish on the draft.
+name-template: v$RESOLVED_VERSION
+tag-template: v$RESOLVED_VERSION
+include-commits: true
+change-template: "- $CHANGE_TITLE ($CHANGE_REFERENCE)"
+change-title-escapes: '\<*_&@'
+# A change lands in the first section it matches
+categories:
+  - title: Breaking changes
+    semver-increment: major
+    exclusive: true
+    when:
+      conventional:
+        breaking: true
+  - title: Dependencies
+    exclusive: true
+    collapse-after: 10
+    when:
+      conventional:
+        scope: deps
+  - title: Features
+    semver-increment: minor
+    exclusive: true
+    when:
+      conventional:
+        type: feat
+  - title: Fixes
+    exclusive: true
+    when:
+      conventional:
+        type: fix
+  - title: Other changes
+template: |
+  $CHANGES

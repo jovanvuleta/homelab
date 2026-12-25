@@ -55,6 +55,7 @@ talos/            Talos cluster secrets (SOPS-encrypted)
   ```bash
   pre-commit install --hook-type pre-commit --hook-type commit-msg
   ```
+- **Releases**: [Release Drafter](https://github.com/release-drafter/release-drafter) drafts release notes from commit messages and PR titles: `feat` raises the minor version, `!` the major, anything else the patch. Publish the draft on GitHub when you want a release.
 
 ## Secrets
 

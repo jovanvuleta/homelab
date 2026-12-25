@@ -21,7 +21,7 @@ spec:
           app:
             image:
               repository: adguard/adguardhome
-              tag: v0.107.79
+              tag: v0.107.80
             # Image defaults, with config and work dir moved to the volume root
             # (see persistence below); AdGuard won't create a missing work dir.
             args:

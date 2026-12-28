@@ -13,6 +13,7 @@ concurrency:
 
 jobs:
   draft:
+    if: ${{ !github.event.repository.private }} # releases live in the public repo
     runs-on: ubuntu-24.04 # pinned GA image; ubuntu-latest moves without notice
     permissions:
       contents: write # create and update the draft release

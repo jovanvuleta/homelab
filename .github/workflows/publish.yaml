@@ -1,0 +1,40 @@
+name: publish
+
+# Runs only in the private workspace repo. Once lint has passed on main, pushes
+# that commit to the public repo, which Flux deploys from.
+on:
+  workflow_run:
+    workflows: [lint]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+# One at a time, so quick merges are published in order
+concurrency:
+  group: publish
+
+jobs:
+  publish:
+    if: >-
+      github.event.repository.private &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04 # pinned GA image; ubuntu-latest moves without notice
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      # Never forced: if the public main has commits this repo lacks, this fails
+      # instead of overwriting them.
+      - name: Push main to the public repo
+        env:
+          PUBLISH_KEY: ${{ secrets.PUBLISH_KEY }} # write deploy key of the public repo
+        run: |
+          (umask 077; printf '%s\n' "$PUBLISH_KEY" > "$RUNNER_TEMP/publish-key")
+          echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$RUNNER_TEMP/known_hosts"
+          GIT_SSH_COMMAND="ssh -i $RUNNER_TEMP/publish-key -o IdentitiesOnly=yes -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts" \
+            git push git@github.com:jovanvuleta/homelab.git HEAD:refs/heads/main

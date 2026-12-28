@@ -1,6 +1,12 @@
 # VMs on pve1, matching what's running. Changing a value here and running
 # `tofu apply` reconfigures the real VM.
 
+variable "talos_iso" {
+  description = "Only when creating the Talos VMs on a new host: the installer ISO to boot their empty disks from (see README). Leave unset otherwise."
+  type        = string
+  default     = null # e.g. local:iso/talos-v1.14.0.iso
+}
+
 resource "proxmox_virtual_environment_vm" "homeassistant" {
   node_name = "pve1"
   vm_id     = 100
@@ -118,6 +124,15 @@ resource "proxmox_virtual_environment_vm" "talos" {
     datastore_id = "local-lvm"
     size         = 64
     iothread     = true
+  }
+
+  # The empty disk isn't bootable, so the first boot falls through to this.
+  dynamic "cdrom" {
+    for_each = var.talos_iso == null ? [] : [var.talos_iso]
+    content {
+      interface = "ide2"
+      file_id   = cdrom.value
+    }
   }
 
   network_device {

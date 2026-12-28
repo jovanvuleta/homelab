@@ -3,7 +3,8 @@
 #   - Immich database dumps (written daily by Immich into its backups/ folder)
 #   - Home Assistant backups (Home Assistant writes them to a share on pve1)
 #   - Vaultwarden backups (its own nightly job writes them to pve1 at 04:30)
-# Both are mounted read-only from pve1's USB drive over NFS.
+#   - AdGuard Home's settings (its own nightly job, at 04:20)
+# All are mounted read-only from pve1's USB drive over NFS.
 ---
 apiVersion: batch/v1
 kind: CronJob
@@ -75,6 +76,9 @@ spec:
                 - name: vaultwarden
                   mountPath: /backup/vaultwarden
                   readOnly: true
+                - name: adguard
+                  mountPath: /backup/adguard
+                  readOnly: true
                 - name: cache
                   mountPath: /cache
                 - name: tmp
@@ -94,6 +98,11 @@ spec:
               nfs:
                 server: 192.168.1.50
                 path: /mnt/data/vaultwarden-backups
+                readOnly: true
+            - name: adguard
+              nfs:
+                server: 192.168.1.50
+                path: /mnt/data/adguard-backups
                 readOnly: true
             - name: cache
               persistentVolumeClaim:

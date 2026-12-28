@@ -54,7 +54,7 @@ spec:
           mountPath: /tmp
   containers:
     - name: vaultwarden
-      image: vaultwarden/server:1.37.4-alpine # keep in step with apps/vaultwarden
+      image: vaultwarden/server:1.38.0-alpine # keep in step with apps/vaultwarden
       env:
         - name: DOMAIN
           value: https://vault-restore-test.antelope-armadillo.ts.net

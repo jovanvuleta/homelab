@@ -1,0 +1,196 @@
+# Restore drill: restores Home Assistant's newest backup from B2 into a
+# throwaway Home Assistant with its network cut. Run it with home-assistant.sh,
+# which adds the two secrets this pod waits for and cleans up afterwards.
+# Not listed in ../kustomization.yaml, so Flux never applies it.
+#
+# The network is cut before Home Assistant starts: a second copy with your
+# logins and automations must not control lights, send notifications or fight
+# the real one. It is reachable only through kubectl port-forward.
+#
+# Its own namespace, because cutting the network needs NET_ADMIN, which the
+# default pod security level refuses, and so that one delete removes it all.
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ha-restore-test
+  labels:
+    pod-security.kubernetes.io/enforce: privileged
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: home-assistant
+  namespace: ha-restore-test
+spec:
+  restartPolicy: Never
+  enableServiceLinks: false
+  automountServiceAccountToken: false
+  securityContext:
+    seccompProfile:
+      type: RuntimeDefault
+  initContainers:
+    - name: fetch-backup
+      image: restic/restic:0.20.0 # keep in step with ../cronjob.yaml
+      command: ["/bin/sh", "-c"]
+      args:
+        - |
+          set -eu
+          restic snapshots --no-lock --host homelab --latest 1
+          # newest backup by modification time ("date time path")
+          newest=$(restic ls --no-lock --host homelab -l latest /backup/home-assistant \
+            | grep '\.tar$' \
+            | sed -E 's/^.* ([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:]{8}) (.*)$/\1 \2/' | sort | tail -n 1)
+          [ -n "$newest" ] || { echo "RESTORE FAILED: no backup in the snapshot"; exit 1; }
+          echo "newest backup: $newest"
+          restic dump --no-lock --host homelab latest "${newest#* * }" > /work/backup.tar
+          ls -lh /work/backup.tar
+      envFrom:
+        - secretRef:
+            name: restic-b2
+      env:
+        - name: RESTIC_CACHE_DIR
+          value: /work/cache
+        - name: HOME
+          value: /work
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+      volumeMounts:
+        - &work
+          name: work
+          mountPath: /work
+
+    - name: restore
+      # Must not be older than the Home Assistant that made the backup
+      image: &haImage homeassistant/home-assistant:2026.12.3
+      command: ["python3", "-P", "-c"]
+      args:
+        - |
+          import json, os, pathlib, sqlite3, sys, tarfile
+          from homeassistant.backup_restore import restore_backup
+          from securetar import SecureTarFile
+
+          backup, config = pathlib.Path("/work/backup.tar"), pathlib.Path("/config")
+          key = os.environ.get("BACKUP_KEY") or None
+
+          def fail(why):
+              sys.exit(f"RESTORE FAILED: {why}")
+
+          with tarfile.open(backup) as tar:
+              members = {os.path.normpath(m.name): m for m in tar.getmembers()}
+              meta = json.load(tar.extractfile(members["backup.json"]))
+              ha = meta.get("homeassistant") or fail("this backup holds no Home Assistant settings")
+              print(f"backup: {meta['name']}, made {meta['date']}, Home Assistant {ha['version']}")
+              print(f"encrypted: {bool(meta.get('protected'))}")
+              if meta.get("protected") and not key:
+                  fail("the backup is encrypted, so the encryption key is needed")
+              # Read apps and folders to the end; only Home Assistant itself is started
+              for name, member in sorted(members.items()):
+                  if ".tar" not in name or name.startswith("homeassistant.tar"):
+                      continue
+                  try:
+                      with SecureTarFile(fileobj=tar.extractfile(member), gzip=meta["compressed"], password=key) as inner:
+                          files = sum(1 for _ in inner)
+                  except Exception as err:
+                      fail(f"{name} is unreadable: {err!r}")
+                  print(f"  {name}: readable, {files} entries")
+
+          # Home Assistant's own restore code
+          (config / ".HA_RESTORE").write_text(json.dumps({
+              "path": str(backup), "password": key, "remove_after_restore": False,
+              "restore_database": True, "restore_homeassistant": True}))
+          try:
+              restore_backup(str(config))
+          except Exception as err:
+              fail(f"{err!r} (a wrong encryption key also ends here)")
+
+          def registry(name, field):
+              path = config / ".storage" / name
+              return len(json.loads(path.read_text())["data"][field]) if path.exists() else 0
+
+          print("devices:", registry("core.device_registry", "devices"),
+                " entities:", registry("core.entity_registry", "entities"),
+                " integrations:", registry("core.config_entries", "entries"))
+          db = config / "home-assistant_v2.db"
+          if db.exists():
+              con = sqlite3.connect(db)
+              result = con.execute("PRAGMA quick_check").fetchone()[0]
+              newest = con.execute("SELECT datetime(max(last_updated_ts), 'unixepoch') FROM states").fetchone()[0]
+              print(f"history database: {result}, newest entry {newest} UTC")
+              if result != "ok":
+                  fail("the history database is damaged")
+          else:
+              print("history database: not in this backup")
+          print("RESTORE OK")
+      env:
+        - name: PYTHONUNBUFFERED
+          value: "1"
+        - name: TMPDIR
+          value: /work
+        - name: BACKUP_KEY
+          valueFrom:
+            secretKeyRef:
+              name: ha-backup-key
+              key: key
+      securityContext: &locked
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+      volumeMounts:
+        - *work
+        - &config
+          name: config
+          mountPath: /config
+
+    - name: cut-network
+      image: *haImage
+      command: ["/bin/sh", "-c"]
+      args:
+        - |
+          set -eu
+          for i in $(ls /sys/class/net); do [ "$i" = lo ] || ip link set "$i" down; done
+          [ -z "$(ip route)" ] || { echo "network still up"; ip route; exit 1; }
+          echo "network is cut"
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+          add: ["NET_ADMIN"]
+
+  containers:
+    - name: home-assistant
+      image: *haImage
+      env:
+        - name: TZ
+          value: Europe/Belgrade
+      securityContext:
+        readOnlyRootFilesystem: true
+      resources:
+        limits:
+          memory: 2Gi
+      volumeMounts:
+        - *config
+        - name: run # s6, the image's process supervisor, writes here
+          mountPath: /run
+        - name: tmp
+          mountPath: /tmp
+
+  volumes:
+    - name: work
+      emptyDir:
+        sizeLimit: 15Gi # on the node's disk, gone with the pod
+    - name: config
+      emptyDir:
+        sizeLimit: 10Gi
+    - name: run
+      emptyDir:
+        medium: Memory
+        sizeLimit: 64Mi
+    - name: tmp
+      emptyDir:
+        sizeLimit: 1Gi

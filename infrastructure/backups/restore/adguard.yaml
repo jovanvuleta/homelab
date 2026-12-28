@@ -1,0 +1,53 @@
+# Real restore: puts the AdGuard Home settings saved on pve1's USB drive into
+# its volume, replacing what is there. Used when rebuilding (see README), with
+# AdGuard scaled to zero. Not listed in ../kustomization.yaml, so Flux never
+# applies it.
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: adguard-restore
+  namespace: adguard
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: restore # as root, like AdGuard Home itself
+          image: adguard/adguardhome:v0.107.80 # keep in step with apps/adguard
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              [ -s /backup/AdGuardHome.yaml ] || { echo "RESTORE FAILED: no settings in the backup"; exit 1; }
+              cp /backup/AdGuardHome.yaml /data/AdGuardHome.yaml
+              chmod 0600 /data/AdGuardHome.yaml
+              echo "RESTORE OK"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            limits:
+              memory: 64Mi
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: backup
+              mountPath: /backup
+              readOnly: true
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: adguard
+        - name: backup
+          nfs:
+            server: 192.168.1.50 # pve1
+            path: /mnt/data/adguard-backups
+            readOnly: true

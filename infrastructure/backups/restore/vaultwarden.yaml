@@ -1,0 +1,56 @@
+# Real restore: puts the backup on pve1's USB drive into Vaultwarden's volume,
+# replacing what is there. Used when rebuilding (see README), with Vaultwarden
+# scaled to zero. Not listed in ../kustomization.yaml, so Flux never applies it.
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: vaultwarden-restore
+  namespace: vaultwarden
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000 # same user as Vaultwarden
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: restore
+          image: vaultwarden/server:1.38.0-alpine # keep in step with apps/vaultwarden
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              [ -s /backup/db.sqlite3 ] || { echo "RESTORE FAILED: no db.sqlite3 in the backup"; exit 1; }
+              rm -rf /data/db.sqlite3* /data/rsa_key* # also the old database's -wal and -shm
+              cp -r /backup/. /data/
+              ls -la /data
+              echo "RESTORE OK"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            limits:
+              memory: 256Mi
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: backup
+              mountPath: /backup
+              readOnly: true
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: vaultwarden
+        - name: backup
+          nfs:
+            server: 192.168.1.50 # pve1
+            path: /mnt/data/vaultwarden-backups
+            readOnly: true

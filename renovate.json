@@ -24,7 +24,8 @@
   },
   "kubernetes": {
     "managerFilePatterns": [
-      "/infrastructure/local-path-provisioner/.+\\.ya?ml$/"
+      "/infrastructure/local-path-provisioner/.+\\.ya?ml$/",
+      "/infrastructure/backups/.+\\.ya?ml$/"
     ]
   },
   "customManagers": [

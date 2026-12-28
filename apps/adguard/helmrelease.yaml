@@ -1,6 +1,7 @@
 # AdGuard Home: DNS-level ad/tracker blocking for every device on the tailnet.
 # Settings (filters, admin login) live in the app's own config on the volume,
-# created through its first-run wizard; they are not managed from Git.
+# created through its first-run wizard; they are not managed from Git. A nightly
+# job copies them to pve1's USB drive, which the restic job sends to B2.
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
@@ -36,6 +37,36 @@ spec:
                 memory: 64Mi
               limits:
                 memory: 512Mi
+
+      backup:
+        type: cronjob
+        cronjob:
+          schedule: "20 4 * * *" # before the 05:00 restic job to B2
+          timeZone: Europe/Belgrade
+          concurrencyPolicy: Forbid
+          successfulJobsHistory: 3
+          failedJobsHistory: 3
+        containers:
+          app:
+            image:
+              repository: adguard/adguardhome
+              tag: v0.107.80
+            command: ["/bin/sh", "-c"]
+            # Settings only: the query log and statistics stay out of the backup.
+            # The folder's group is the restic job's, so 0640 lets it read the copy.
+            args:
+              - |
+                set -eu
+                umask 027
+                cp /opt/adguardhome/data/AdGuardHome.yaml /backup/AdGuardHome.yaml.new
+                chmod 0640 /backup/AdGuardHome.yaml.new
+                mv /backup/AdGuardHome.yaml.new /backup/AdGuardHome.yaml
+                ls -la /backup
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop: ["ALL"]
 
     service:
       app:
@@ -84,3 +115,11 @@ spec:
         # (/var/local-path-provisioner isn't an rshared kubelet extraMount).
         globalMounts:
           - path: /opt/adguardhome/data
+      backup:
+        type: nfs
+        server: 192.168.1.50 # pve1
+        path: /mnt/data/adguard-backups
+        advancedMounts:
+          backup:
+            app:
+              - path: /backup
